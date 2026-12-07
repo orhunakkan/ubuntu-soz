@@ -1,0 +1,12 @@
+.soz-label {
+  font-weight: bold;
+}
+
+/* GNOME's red and orange, light enough for the dark top bar. */
+.soz-label.soz-recording {
+  color: #f66151;
+}
+
+.soz-label.soz-error {
+  color: #ffa348;
+}

@@ -60,7 +60,8 @@ int send(const std::string &command, bool startService) {
     if (fd < 0 && startService) {
         // The service is started by `soz on`; this covers a crash or a
         // shortcut pressed in the moment before it came up.
-        std::system("systemctl --user start --no-block soz.service >/dev/null 2>&1");
+        // Failure shows up below as a socket that never opens.
+        [[maybe_unused]] const int started = std::system("systemctl --user start --no-block soz.service >/dev/null 2>&1");
         for (int i = 0; i < 150 && fd < 0; ++i) {
             sleepMs(20);
             fd = connectSocket();

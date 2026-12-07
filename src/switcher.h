@@ -1,10 +1,9 @@
 #pragma once
 
-#include <QString>
-
-// Turns Turkish dictation on and off. "On" means soz is Omarchy's dictation
-// backend, so Alt + Space and Right Alt reach soz instead of Superwhisper;
-// "off" hands them back to whatever backend soz replaced.
+// Turns Turkish dictation on and off. "On" means the service runs with the
+// model loaded and $XDG_RUNTIME_DIR/soz/enabled says 1, which tells soz's
+// GNOME Shell extension to take Alt + Space and Right Alt; "off" stops the
+// service and gives the keys back.
 namespace Switcher {
 
 bool enabled();
@@ -12,10 +11,7 @@ int on();
 int off(bool quiet);
 int toggle();
 
-// One line for scripts and the bar: on|off plus the live phase.
+// One line for scripts: on|off plus the live phase.
 int printState();
-
-// Which backend Omarchy dictation uses now ("superwhisper", "soz", ...).
-QString currentBackend();
 
 }

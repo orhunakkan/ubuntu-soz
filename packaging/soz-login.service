@@ -1,0 +1,11 @@
+# Turkish dictation starts every session off, with Alt + Space back on the
+# window menu, even if it was left on at shutdown. The package links it into
+# graphical-session.target.wants for every user.
+[Unit]
+Description=Start each session with soz off
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/soz off --quiet

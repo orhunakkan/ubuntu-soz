@@ -1,27 +1,11 @@
-#include <QJsonArray>
-#include <QJsonDocument>
-#include <QJsonObject>
 #include <QTemporaryDir>
 #include <QtTest>
 
-#include "bar.h"
 #include "paths.h"
 #include "text.h"
 
 class SozTests : public QObject {
     Q_OBJECT
-
-    static QJsonObject readShell() {
-        QFile file(Paths::shellJson());
-        if (!file.open(QIODevice::ReadOnly))
-            return {};
-        return QJsonDocument::fromJson(file.readAll()).object();
-    }
-
-    static QJsonArray right() {
-        return readShell().value(QStringLiteral("bar")).toObject().value(QStringLiteral("layout")).toObject()
-            .value(QStringLiteral("right")).toArray();
-    }
 
 private slots:
     void cleanTrimsAndCollapses() {
@@ -97,42 +81,22 @@ private slots:
     void pathsFollowXdg() {
         QTemporaryDir dir;
         qputenv("XDG_RUNTIME_DIR", dir.path().toUtf8());
-        qputenv("XDG_CONFIG_HOME", (dir.path() + "/config").toUtf8());
+        qputenv("XDG_DATA_HOME", (dir.path() + "/data").toUtf8());
+        qunsetenv("SOZ_MODEL");
+        qunsetenv("SOZ_MODEL_DIR");
         QCOMPARE(Paths::socket(), dir.path() + "/soz/soz.sock");
-        QCOMPARE(Paths::shortcutsLua(), dir.path() + "/config/soz/shortcuts.lua");
-        QCOMPARE(Paths::backendShortcutsLua(QStringLiteral("superwhisper")),
-                 dir.path() + "/config/superwhisper/shortcuts.lua");
-        QCOMPARE(Paths::shellJson(), dir.path() + "/config/omarchy/shell.json");
+        QCOMPARE(Paths::enabledFile(), dir.path() + "/soz/enabled");
+        QCOMPARE(Paths::phaseFile(), dir.path() + "/soz/phase");
+        QCOMPARE(Paths::modelFile(), dir.path() + "/data/soz/models/ggml-large-v3-turbo-q8_0.bin");
     }
 
-    void barAddsAfterSuperwhisperOnce() {
-        QTemporaryDir dir;
-        qputenv("XDG_CONFIG_HOME", dir.path().toUtf8());
-        qputenv("OMARCHY_PATH", (dir.path() + "/none").toUtf8());
-        qputenv("SOZ_BAR_QML", "/tmp/Soz.qml");
-        QVERIFY(Paths::writeAtomically(Paths::shellJson(),
-            R"({"bar":{"layout":{"left":[],"right":[{"id":"omarchy.tray"},{"id":"superwhisper.panel"},)"
-            R"({"id":"omarchy.bluetooth"}]}},"idle":{"lock":600}})"));
-        QCOMPARE(Bar::on(true), 0);
-        QCOMPARE(Bar::on(true), 0);
-        const QJsonArray items = right();
-        QCOMPARE(items.size(), 4);
-        QCOMPARE(items[2].toObject().value(QStringLiteral("id")).toString(), QStringLiteral("soz"));
-        QCOMPARE(items[2].toObject().value(QStringLiteral("source")).toString(), QStringLiteral("/tmp/Soz.qml"));
-        QCOMPARE(readShell().value(QStringLiteral("idle")).toObject().value(QStringLiteral("lock")).toInt(), 600);
-
-        QCOMPARE(Bar::off(true), 0);
-        QCOMPARE(right().size(), 3);
-    }
-
-    void barFallsBackToBluetooth() {
-        QTemporaryDir dir;
-        qputenv("XDG_CONFIG_HOME", dir.path().toUtf8());
-        qputenv("OMARCHY_PATH", (dir.path() + "/none").toUtf8());
-        QVERIFY(Paths::writeAtomically(Paths::shellJson(),
-            R"({"bar":{"layout":{"right":[{"id":"omarchy.tray"},{"id":"omarchy.bluetooth"},{"id":"omarchy.power"}]}}})"));
-        QCOMPARE(Bar::on(true), 0);
-        QCOMPARE(right()[1].toObject().value(QStringLiteral("id")).toString(), QStringLiteral("soz"));
+    void modelOverrides() {
+        qputenv("SOZ_MODEL_DIR", "/models");
+        QCOMPARE(Paths::modelFile(), QStringLiteral("/models/ggml-large-v3-turbo-q8_0.bin"));
+        qputenv("SOZ_MODEL", "/elsewhere/tiny.bin");
+        QCOMPARE(Paths::modelFile(), QStringLiteral("/elsewhere/tiny.bin"));
+        qunsetenv("SOZ_MODEL");
+        qunsetenv("SOZ_MODEL_DIR");
     }
 
     void writeAtomicallyReplaces() {

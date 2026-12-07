@@ -3,7 +3,6 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QSaveFile>
-#include <QStandardPaths>
 #include <QtGlobal>
 
 #include <unistd.h>
@@ -41,17 +40,6 @@ QString modelFile() {
     const QString override = qEnvironmentVariable("SOZ_MODEL");
     return override.isEmpty() ? modelDir() + "/ggml-large-v3-turbo-q8_0.bin" : override;
 }
-
-QString stateDir() { return envOr("XDG_STATE_HOME", home() + "/.local/state") + "/soz"; }
-QString previousBackendFile() { return stateDir() + "/previous-backend"; }
-
-QString shortcutsLua() { return envOr("XDG_CONFIG_HOME", home() + "/.config") + "/soz/shortcuts.lua"; }
-
-QString backendShortcutsLua(const QString &backend) {
-    return envOr("XDG_CONFIG_HOME", home() + "/.config") + "/" + backend + "/shortcuts.lua";
-}
-
-QString shellJson() { return envOr("XDG_CONFIG_HOME", home() + "/.config") + "/omarchy/shell.json"; }
 
 bool writeAtomically(const QString &path, const QByteArray &data) {
     QDir().mkpath(QFileInfo(path).absolutePath());

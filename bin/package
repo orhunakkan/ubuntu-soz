@@ -1,0 +1,57 @@
+#!/bin/sh
+# Builds soz and packs it as a .deb in build/, printing the package's path.
+set -eu
+
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+"$ROOT/bin/build" >&2
+
+VERSION="$(sed -n 's/^VERSION *= *//p' "$ROOT/soz.pro")"
+ARCH="$(dpkg --print-architecture)"
+UUID="soz@orhunakkan.github.io"
+STAGE="$ROOT/build/deb"
+DEB="$ROOT/build/soz_${VERSION}_${ARCH}.deb"
+
+rm -rf "$STAGE"
+install -Dm755 "$ROOT/build/soz" "$STAGE/usr/bin/soz"
+for file in metadata.json extension.js stylesheet.css; do
+    install -Dm644 "$ROOT/extension/$file" "$STAGE/usr/share/gnome-shell/extensions/$UUID/$file"
+done
+install -Dm644 "$ROOT/packaging/soz.service" "$STAGE/usr/lib/systemd/user/soz.service"
+install -Dm644 "$ROOT/packaging/soz-login.service" "$STAGE/usr/lib/systemd/user/soz-login.service"
+# Enabled for every user: each session starts with soz off.
+install -dm755 "$STAGE/usr/lib/systemd/user/graphical-session.target.wants"
+ln -s ../soz-login.service "$STAGE/usr/lib/systemd/user/graphical-session.target.wants/soz-login.service"
+install -Dm644 "$ROOT/packaging/soz.desktop" "$STAGE/usr/share/applications/soz.desktop"
+install -Dm644 "$ROOT/packaging/soz.svg" "$STAGE/usr/share/icons/hicolor/scalable/apps/soz.svg"
+install -Dm644 "$ROOT/LICENSE" "$STAGE/usr/share/doc/soz/copyright"
+
+# The libraries the binary links, as dpkg-shlibdeps finds them (Qt, Vulkan,
+# OpenMP; Qt Multimedia brings its FFmpeg plugin), plus what soz runs or
+# needs at runtime: a Vulkan driver, pw-play for the cues, curl for the
+# model download, ffmpeg for `soz transcribe`, and GNOME Shell for the
+# extension.
+SHLIBS="$(cd "$ROOT/build" && mkdir -p debian && touch debian/control &&
+          dpkg-shlibdeps -O "$STAGE/usr/bin/soz" 2>/dev/null | sed -n 's/^shlibs:Depends=//p')"
+RUNTIME="mesa-vulkan-drivers | vulkan-icd, pipewire-bin, curl, ffmpeg, gnome-shell (>= 47)"
+
+mkdir -p "$STAGE/DEBIAN"
+cat > "$STAGE/DEBIAN/control" <<CONTROL
+Package: soz
+Version: $VERSION
+Architecture: $ARCH
+Maintainer: Orhun Akkan <70279053+orhunakkan@users.noreply.github.com>
+Section: sound
+Priority: optional
+Homepage: https://github.com/orhunakkan/ubuntu-soz
+Depends: $SHLIBS,
+ $RUNTIME
+Description: Offline Turkish dictation for Ubuntu, Whisper on the GPU
+ soz types what you say in Turkish into the focused window. A TR switch in
+ the top bar turns it on; then Alt + Space (press to start and stop) or
+ Right Alt (hold to talk) dictate. Speech is recognized on your own GPU by
+ Whisper large-v3-turbo through whisper.cpp and Vulkan, so nothing you say
+ leaves the machine.
+CONTROL
+
+dpkg-deb --root-owner-group --build "$STAGE" "$DEB" >&2
+echo "$DEB"

@@ -1,9 +1,0 @@
-#!/bin/bash
-
-# omarchy:summary=Record dictation using soz (offline Turkish)
-# omarchy:args=<start|stop|toggle>
-
-case "${1:-}" in
-  start|stop|toggle) exec soz "$1" ;;
-  *) echo "Usage: omarchy dictation soz <start|stop|toggle>" >&2; exit 1 ;;
-esac

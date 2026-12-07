@@ -23,9 +23,10 @@ Engine::Engine(Options options, QObject *parent) : QObject(parent), m_options(st
     whisper_log_set(quietLog, nullptr);
     // By default ggml puts its working buffers in the host-visible window of
     // video memory (ReBAR). On RADV that makes every encoder op several times
-    // slower: the 30 s encoder pass takes 560 ms there and 115 ms in plain
-    // device memory on a Radeon RX 7900 XTX. Must be set before the first
-    // Vulkan call; an explicit setting from the environment still wins.
+    // slower: the 30 s encoder pass takes 580 ms there and 86 ms in plain
+    // device memory on a Radeon RX 7900 XTX (Mesa 26.2). Must be set before
+    // the first Vulkan call. ggml only checks that the variable exists, so
+    // any value turns this on.
     qputenv("GGML_VK_DISABLE_HOST_VISIBLE_VIDMEM", qgetenv("GGML_VK_DISABLE_HOST_VISIBLE_VIDMEM").isEmpty()
                                                      ? QByteArray("1")
                                                      : qgetenv("GGML_VK_DISABLE_HOST_VISIBLE_VIDMEM"));

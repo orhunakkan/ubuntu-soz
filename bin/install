@@ -1,7 +1,48 @@
 #!/bin/sh
+# Builds the .deb, installs it with apt (which pulls in what it needs), and
+# enables the GNOME Shell extension for the current user.
 set -eu
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
-"$ROOT/bin/build"
-cd "$ROOT/pkgbuild"
-exec makepkg -fsi "$@"
+UUID="soz@orhunakkan.github.io"
+DEB="$("$ROOT/bin/package")"
+sudo apt install --reinstall "$@" "$DEB"
+
+# Add the extension to org.gnome.shell's enabled list. The running shell
+# doesn't know a newly installed extension, so `gnome-extensions enable`
+# can't be used the first time: GNOME on Wayland only scans at login.
+edit_list() {
+    current="$(gsettings get org.gnome.shell "$1")"
+    new="$(python3 - "$current" "$2" "$UUID" <<'EOF'
+import ast, sys
+current, op, uuid = sys.argv[1:]
+items = ast.literal_eval(current.removeprefix("@as "))
+items = [i for i in items if i != uuid] + ([uuid] if op == "+" else [])
+print(repr(items))
+EOF
+)"
+    [ "$new" = "$current" ] || gsettings set org.gnome.shell "$1" "$new"
+}
+
+first_time=no
+if gnome-extensions info "$UUID" >/dev/null 2>&1; then
+    gnome-extensions enable "$UUID"
+else
+    first_time=yes
+    edit_list disabled-extensions -
+    edit_list enabled-extensions +
+fi
+
+# The new units, and a running service onto the new binary.
+systemctl --user daemon-reload
+systemctl --user try-restart soz.service
+
+echo
+if [ "$first_time" = yes ]; then
+    echo "Installed. Log out and back in once to load the TR switch in the top bar."
+else
+    echo "Updated. Log out and back in to load a changed extension; the service already runs the new binary."
+fi
+if [ ! -f "${XDG_DATA_HOME:-$HOME/.local/share}/soz/models/ggml-large-v3-turbo-q8_0.bin" ]; then
+    echo "Then run \`soz download\` for the speech model (875 MB)."
+fi

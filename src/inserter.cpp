@@ -1,28 +1,55 @@
 #include "inserter.h"
 
-#include <QProcess>
-#include <QStandardPaths>
+#include <QDBusConnection>
+#include <QDBusMessage>
+#include <QDBusPendingCallWatcher>
+#include <QDBusPendingReply>
+
+namespace {
+
+const QString kService = QStringLiteral("org.gnome.Shell");
+const QString kPath = QStringLiteral("/io/github/orhunakkan/Soz");
+const QString kInterface = QStringLiteral("io.github.orhunakkan.Soz");
+
+const QString kNotRunning = QStringLiteral(
+    "The soz GNOME Shell extension isn't running, so soz can't type. "
+    "Log out and back in after installing, and check `gnome-extensions info soz@orhunakkan.github.io`.");
+
+}
 
 namespace Inserter {
 
-QString type(const QString &text) {
-    if (text.isEmpty())
-        return QString();
-    const QString wtype = QStandardPaths::findExecutable(QStringLiteral("wtype"));
-    if (wtype.isEmpty())
-        return QStringLiteral("wtype is not installed, so soz cannot type the text.");
+void type(const QString &text, QObject *context, Done done) {
+    if (text.isEmpty()) {
+        done(QString(), QStringLiteral("none"));
+        return;
+    }
+    QDBusMessage call = QDBusMessage::createMethodCall(kService, kPath, kInterface, QStringLiteral("Insert"));
+    call << text;
+    auto *watcher = new QDBusPendingCallWatcher(QDBusConnection::sessionBus().asyncCall(call, 5000), context);
+    QObject::connect(watcher, &QDBusPendingCallWatcher::finished, context, [watcher, done] {
+        watcher->deleteLater();
+        const QDBusPendingReply<QString> reply = *watcher;
+        if (!reply.isError()) {
+            done(QString(), reply.value());
+            return;
+        }
+        const QString name = reply.error().name();
+        if (name == QLatin1String("org.freedesktop.DBus.Error.UnknownMethod") ||
+            name == QLatin1String("org.freedesktop.DBus.Error.UnknownObject") ||
+            name == QLatin1String("org.freedesktop.DBus.Error.ServiceUnknown"))
+            done(kNotRunning, QString());
+        else
+            done(reply.error().message(), QString());
+    });
+}
 
-    // The text is fed on standard input ("-"), never as an argument, so
-    // nothing in it can be read as an option.
-    QProcess process;
-    process.start(wtype, {QStringLiteral("-")});
-    if (!process.waitForStarted(2000))
-        return QStringLiteral("Could not start wtype.");
-    process.write(text.toUtf8());
-    process.closeWriteChannel();
-    if (!process.waitForFinished(10000) || process.exitCode() != 0)
-        return QStringLiteral("wtype failed: %1").arg(QString::fromUtf8(process.readAllStandardError()).trimmed());
-    return QString();
+bool available() {
+    const QDBusMessage call = QDBusMessage::createMethodCall(
+        kService, kPath, QStringLiteral("org.freedesktop.DBus.Introspectable"), QStringLiteral("Introspect"));
+    const QDBusMessage reply = QDBusConnection::sessionBus().call(call, QDBus::Block, 2000);
+    return reply.type() == QDBusMessage::ReplyMessage && !reply.arguments().isEmpty() &&
+           reply.arguments().first().toString().contains(kInterface);
 }
 
 }

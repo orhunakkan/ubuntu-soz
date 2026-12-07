@@ -169,33 +169,40 @@ void Daemon::onLoaded(bool ok, const QString &error, double ms) {
 }
 
 void Daemon::onTranscribed(int session, const QString &text, double ms, double audioSeconds) {
-    --m_pending;
     const qint64 released = m_releasedAt.take(session);
     const double releaseToText = (m_clock.nsecsElapsed() - released) / 1e6;
 
+    // Still "transcribing" until the text is in the window.
+    auto finish = [=, this](const QString &insertError, const QString &method) {
+        --m_pending;
+        const double releaseToDelivery = (m_clock.nsecsElapsed() - released) / 1e6;
+        if (!insertError.isEmpty()) {
+            fprintf(stderr, "soz: %s\n", qPrintable(insertError));
+            Cues::error();
+        }
+        const QJsonObject last{
+            {QStringLiteral("session"), session},
+            {QStringLiteral("text"), text},
+            {QStringLiteral("audio_seconds"), audioSeconds},
+            {QStringLiteral("asr_ms"), ms},
+            {QStringLiteral("release_to_text_ms"), releaseToText},
+            {QStringLiteral("release_to_delivery_ms"), releaseToDelivery},
+            {QStringLiteral("delivered"), insertError.isEmpty()},
+            {QStringLiteral("method"), method},
+            {QStringLiteral("created"), QDateTime::currentSecsSinceEpoch()},
+        };
+        Paths::writeAtomically(Paths::lastFile(), QJsonDocument(last).toJson(QJsonDocument::Compact));
+        fprintf(stderr, "soz: %.1fs of audio -> text in %.0f ms (model %.0f ms), %s in %.0f ms\n", audioSeconds,
+                releaseToText, ms, method.isEmpty() ? "not typed" : qPrintable(method), releaseToDelivery);
+        setPhase(currentPhase());
+    };
+
     // SOZ_DRY_RUN keeps test runs from typing into whatever window has focus.
     static const bool dryRun = qEnvironmentVariableIsSet("SOZ_DRY_RUN");
-    const QString insertError = dryRun ? QString() : Inserter::type(text);
-    const double releaseToDelivery = (m_clock.nsecsElapsed() - released) / 1e6;
-    if (!insertError.isEmpty()) {
-        fprintf(stderr, "soz: %s\n", qPrintable(insertError));
-        Cues::error();
-    }
-
-    const QJsonObject last{
-        {QStringLiteral("session"), session},
-        {QStringLiteral("text"), text},
-        {QStringLiteral("audio_seconds"), audioSeconds},
-        {QStringLiteral("asr_ms"), ms},
-        {QStringLiteral("release_to_text_ms"), releaseToText},
-        {QStringLiteral("release_to_delivery_ms"), releaseToDelivery},
-        {QStringLiteral("delivered"), insertError.isEmpty()},
-        {QStringLiteral("created"), QDateTime::currentSecsSinceEpoch()},
-    };
-    Paths::writeAtomically(Paths::lastFile(), QJsonDocument(last).toJson(QJsonDocument::Compact));
-    fprintf(stderr, "soz: %.1fs of audio -> text in %.0f ms (model %.0f ms), typed in %.0f ms\n",
-            audioSeconds, releaseToText, ms, releaseToDelivery);
-    setPhase(currentPhase());
+    if (dryRun)
+        finish(QString(), QStringLiteral("dry-run"));
+    else
+        Inserter::type(text, this, finish);
 }
 
 QString Daemon::currentPhase() const {

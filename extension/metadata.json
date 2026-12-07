@@ -1,0 +1,13 @@
+{
+  "uuid": "soz@orhunakkan.github.io",
+  "name": "Soz",
+  "description": "The TR switch for soz, offline Turkish dictation: a click in the top bar turns it on, and Alt + Space or Right Alt then type what you say into the focused window. Needs the soz package.",
+  "shell-version": [
+    "47",
+    "48",
+    "49",
+    "50"
+  ],
+  "url": "https://github.com/orhunakkan/ubuntu-soz",
+  "version-name": "0.2.0"
+}

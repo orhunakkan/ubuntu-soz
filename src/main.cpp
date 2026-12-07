@@ -1,4 +1,4 @@
-// soz — offline Turkish dictation for Omarchy, Whisper on the GPU.
+// soz — offline Turkish dictation for Ubuntu, Whisper on the GPU.
 
 #include <cstdio>
 #include <cstring>
@@ -15,7 +15,6 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-#include "bar.h"
 #include "client.h"
 #include "daemon.h"
 #include "engine.h"
@@ -24,17 +23,16 @@
 
 namespace {
 
-constexpr const char *kVersion = "0.1.0";
+constexpr const char *kVersion = SOZ_VERSION;
 
 const char *kUsage =
     "soz — offline Turkish dictation\n"
     "\n"
     "Usage:\n"
-    "  soz on                 Take over Alt + Space and Right Alt for Turkish\n"
-    "  soz off                Hand the dictation keys back to the previous backend\n"
-    "  soz switch             Turn Turkish dictation on or off\n"
+    "  soz on                 Turn Turkish dictation on: Alt + Space and Right Alt\n"
+    "  soz off                Turn it off and give the keys back\n"
+    "  soz switch             Turn Turkish dictation on or off (what clicking TR runs)\n"
     "  soz state              Print on|off and what the daemon is doing\n"
-    "  soz bar on|off         Add the TR switch to the Omarchy bar, or remove it\n"
     "  soz start|stop|toggle  Record (what the dictation keys run)\n"
     "  soz cancel             Drop the recording in progress\n"
     "  soz status             The daemon's status as JSON\n"
@@ -171,15 +169,6 @@ int main(int argc, char *argv[]) {
         return Switcher::toggle();
     if (command == "state")
         return Switcher::printState();
-    if (command == "bar") {
-        const std::string action = argc > 2 ? argv[2] : "";
-        if (action == "on")
-            return Bar::on(false);
-        if (action == "off")
-            return Bar::off(false);
-        fprintf(stderr, "Usage: soz bar on|off\n");
-        return 1;
-    }
     if (command == "download")
         return download();
     if (command == "version" || command == "--version") {
