@@ -1,14 +1,16 @@
-// soz in GNOME Shell: the TR switch in the top bar, the dictation keys while
-// Turkish dictation is on, and typing what soz heard into the focused window.
+// soz in GNOME Shell: the EN·TR switch in the top bar, the dictation keys
+// while dictation is on (Right Alt for English, Alt + Space for Turkish), and
+// typing what soz heard into the focused window.
 //
 // GNOME gives applications no way to bind a global key that reports its
 // release, or to type into other windows, so this extension does both from
 // inside the shell. The soz service does everything else: it records,
 // transcribes, and calls Insert here with the text.
 //
-// The extension follows two files soz writes in $XDG_RUNTIME_DIR/soz:
-// `enabled` (1 or 0) and `phase` (loading, idle, recording, transcribing or
-// error). It holds the keys only while `enabled` is 1.
+// The extension follows three files soz writes in $XDG_RUNTIME_DIR/soz:
+// `enabled` (1 or 0), `phase` (loading, idle, recording, transcribing or
+// error) and `language` (en or tr, of the current or last recording). It
+// holds the keys only while `enabled` is 1.
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
@@ -25,19 +27,34 @@ import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 // The program the keys run, and the only one allowed to type through Insert.
 const SOZ = '/usr/bin/soz';
 
-// Press to start, press again to stop.
-const TOGGLE_KEY = '<Alt>space';
-// Hold to talk. A bare modifier: Mutter reports its press but not its
-// release, so the release is the moment Alt is no longer held.
-const HOLD_KEY = 'Alt_R';
+// The languages soz dictates, as soz's language.h has them.
+const LANGUAGES = {en: 'English', tr: 'Turkish'};
+const isLanguage = code => Object.hasOwn(LANGUAGES, code);
+
+// The only place keys and languages meet: the key decides the language.
+//  - toggle: press to start, press again to stop.
+//  - hold-or-tap: hold to talk, or tap for hands-free until the next press.
+//    A bare modifier: Mutter reports its press but not its release, so the
+//    release is the moment Alt is no longer held. On layouts where Right
+//    Alt is AltGr (Turkish Q, for one), Alt_R never fires.
+const KEYS = {
+    english: {accelerator: 'Alt_R', label: 'Right Alt', language: 'en', mode: 'hold-or-tap'},
+    turkish: {accelerator: '<Alt>space', label: 'Alt + Space', language: 'tr', mode: 'toggle'},
+};
+// A press shorter than this is a tap.
+const TAP_MS = 300;
 const HOLD_POLL_MS = 20;
+// The longest a hold or a hands-free recording runs.
 const HOLD_LIMIT_US = 120 * GLib.USEC_PER_SEC;
+// Held only while recording.
+const CANCEL_KEY = 'Escape';
 
 // GNOME opens the window menu with Alt + Space, and Mutter refuses a grab of
 // a key it already binds. soz takes it from the window menu only while it is
 // on, and gives it back when it turns off.
 const WM_SCHEMA = 'org.gnome.desktop.wm.keybindings';
 const WINDOW_MENU = 'activate-window-menu';
+const WINDOW_MENU_KEY = KEYS.turkish.accelerator;
 
 const PHASES = ['loading', 'idle', 'recording', 'transcribing', 'error'];
 
@@ -119,7 +136,10 @@ class Commands {
     }
 }
 
-/** Alt + Space and Right Alt, held only while Turkish dictation is on. */
+/**
+ * The dictation keys from KEYS, held only while dictation is on, plus
+ * Escape, held only while a recording runs.
+ */
 class Keys {
     constructor(commands, stateDir, onChange) {
         this._commands = commands;
@@ -130,9 +150,15 @@ class Keys {
         this._marker = GLib.build_filenamev([stateDir, 'window-menu-key']);
         this._wm = new Gio.Settings({schema_id: WM_SCHEMA});
         this._actions = new Map();
+        this._retries = new Set();
         this._taken = false;
-        this._retry = 0;
+        this._phase = '';
+        // A hold in progress: the timer that watches for the key's release.
         this._poll = 0;
+        // A tap latched a hands-free recording; the next press stops it.
+        this._latched = false;
+        this._limit = 0;
+        this._escape = Meta.KeyBindingAction.NONE;
         this.problem = '';
         this._signal = global.display.connect('accelerator-activated', (_display, action) => {
             this._actions.get(action)?.();
@@ -144,28 +170,32 @@ class Keys {
             return;
         this._taken = true;
         this.problem = '';
-        if (!this._grab(HOLD_KEY, () => this._holdStart()))
-            this.problem = 'Right Alt is taken by another shortcut.';
+        const toggles = [];
+        for (const key of Object.values(KEYS)) {
+            if (key.mode === 'toggle') {
+                toggles.push(key);
+            } else if (!this._grab(key.accelerator, () => this._holdOrTap(key))) {
+                this.problem = `${key.label} is taken by another shortcut.`;
+            }
+        }
         this._freeWindowMenuKey();
-        this._grabToggle(0);
+        toggles.forEach(key => this._grabToggle(key, 0));
+        this._updateEscape();
     }
 
-    /** Lets go of the keys; `cancel` drops a hold in progress instead of transcribing it. */
+    /** Lets go of the keys; `cancel` drops a recording in progress instead of transcribing it. */
     release(cancel = false) {
-        if (this._retry)
-            GLib.source_remove(this._retry);
-        this._retry = 0;
-        if (this._poll) {
-            GLib.source_remove(this._poll);
-            this._poll = 0;
+        this._retries.forEach(id => GLib.source_remove(id));
+        this._retries.clear();
+        const recording = this._poll || this._latched;
+        this._stopPoll();
+        this._endLatch();
+        if (recording)
             this._commands.run(cancel ? 'cancel' : 'stop');
-        }
-        for (const action of this._actions.keys()) {
-            const name = Meta.external_binding_name_for_action(action);
-            global.display.ungrab_accelerator(action);
-            Main.wm.allowKeybinding(name, Shell.ActionMode.NONE);
-        }
+        for (const action of this._actions.keys())
+            this._ungrab(action, false);
         this._actions.clear();
+        this._escape = Meta.KeyBindingAction.NONE;
         this._taken = false;
         this.problem = '';
         this._restoreWindowMenuKey();
@@ -176,61 +206,135 @@ class Keys {
         global.display.disconnect(this._signal);
     }
 
+    /** Follows soz's phase: Escape is held only while recording, and a finished recording ends a latch. */
+    setPhase(phase) {
+        const was = this._phase;
+        this._phase = phase;
+        // Stopped some other way (Alt + Space, Escape, soz stop): the next
+        // Right Alt press starts a new recording rather than stopping nothing.
+        if (was === 'recording' && phase !== 'recording')
+            this._endLatch();
+        this._updateEscape();
+    }
+
     _grab(accelerator, handler) {
         const action = global.display.grab_accelerator(accelerator, Meta.KeyBindingFlags.IGNORE_AUTOREPEAT);
         if (action === Meta.KeyBindingAction.NONE)
-            return false;
+            return Meta.KeyBindingAction.NONE;
         // Not on the lock screen or in a system modal dialog.
         Main.wm.allowKeybinding(Meta.external_binding_name_for_action(action),
             Shell.ActionMode.NORMAL | Shell.ActionMode.OVERVIEW);
         this._actions.set(action, handler);
-        return true;
+        return action;
+    }
+
+    _ungrab(action, forget = true) {
+        global.display.ungrab_accelerator(action);
+        Main.wm.allowKeybinding(Meta.external_binding_name_for_action(action), Shell.ActionMode.NONE);
+        if (forget)
+            this._actions.delete(action);
     }
 
     // Mutter rebinds the window menu a moment after the setting changes, so
     // the grab is retried for up to two seconds.
-    _grabToggle(attempt) {
-        this._retry = 0;
+    _grabToggle(key, attempt) {
         if (!this._taken)
             return;
-        if (this._grab(TOGGLE_KEY, () => this._commands.run('toggle'))) {
+        if (this._grab(key.accelerator, () => this._commands.run('toggle', '--lang', key.language))) {
             this._onChange();
             return;
         }
         if (attempt >= 40) {
-            this.problem = 'Alt + Space is taken by another shortcut.';
+            this.problem = `${key.label} is taken by another shortcut.`;
             this._onChange();
             return;
         }
-        this._retry = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 50, () => {
-            this._grabToggle(attempt + 1);
+        const id = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 50, () => {
+            this._retries.delete(id);
+            this._grabToggle(key, attempt + 1);
+            return GLib.SOURCE_REMOVE;
+        });
+        this._retries.add(id);
+    }
+
+    // Held for TAP_MS or longer: push-to-talk, stopped on release. Shorter:
+    // a tap, which keeps recording hands-free until the next press. Either
+    // way HOLD_LIMIT_US caps the recording. A press while any recording runs
+    // stops it, whatever its language.
+    _holdOrTap(key) {
+        if (this._poll)
+            return;
+        if (this._phase === 'recording') {
+            this._endLatch();
+            this._commands.run('stop');
+            return;
+        }
+        this._endLatch();
+        const started = GLib.get_monotonic_time();
+        this._commands.run('start', '--lang', key.language);
+        this._poll = GLib.timeout_add(GLib.PRIORITY_DEFAULT, HOLD_POLL_MS, () => {
+            const held = global.get_pointer()[2] & Clutter.ModifierType.MOD1_MASK;
+            const elapsed = GLib.get_monotonic_time() - started;
+            if (held && elapsed < HOLD_LIMIT_US)
+                return GLib.SOURCE_CONTINUE;
+            this._poll = 0;
+            if (!held && elapsed < TAP_MS * 1000)
+                this._latch(HOLD_LIMIT_US - elapsed);
+            else
+                this._commands.run('stop');
             return GLib.SOURCE_REMOVE;
         });
     }
 
-    _holdStart() {
+    _stopPoll() {
         if (this._poll)
-            return;
-        const started = GLib.get_monotonic_time();
-        this._commands.run('start');
-        this._poll = GLib.timeout_add(GLib.PRIORITY_DEFAULT, HOLD_POLL_MS, () => {
-            const held = global.get_pointer()[2] & Clutter.ModifierType.MOD1_MASK;
-            if (held && GLib.get_monotonic_time() - started < HOLD_LIMIT_US)
-                return GLib.SOURCE_CONTINUE;
-            this._poll = 0;
+            GLib.source_remove(this._poll);
+        this._poll = 0;
+    }
+
+    _latch(remainingUs) {
+        this._latched = true;
+        this._limit = GLib.timeout_add(GLib.PRIORITY_DEFAULT, Math.max(1, Math.round(remainingUs / 1000)), () => {
+            this._limit = 0;
+            this._latched = false;
             this._commands.run('stop');
             return GLib.SOURCE_REMOVE;
         });
     }
 
+    _endLatch() {
+        if (this._limit)
+            GLib.source_remove(this._limit);
+        this._limit = 0;
+        this._latched = false;
+    }
+
+    _updateEscape() {
+        const wanted = this._taken && this._phase === 'recording';
+        if (wanted && this._escape === Meta.KeyBindingAction.NONE) {
+            this._escape = this._grab(CANCEL_KEY, () => this._cancel());
+            if (this._escape === Meta.KeyBindingAction.NONE)
+                console.warn('soz: Escape is taken by another shortcut, so it cannot cancel a recording.');
+        } else if (!wanted && this._escape !== Meta.KeyBindingAction.NONE) {
+            this._ungrab(this._escape);
+            this._escape = Meta.KeyBindingAction.NONE;
+        }
+    }
+
+    _cancel() {
+        this._stopPoll();
+        this._endLatch();
+        this._commands.run('cancel');
+    }
+
     _freeWindowMenuKey() {
         const keys = this._wm.get_strv(WINDOW_MENU);
-        const kept = keys.filter(key => !sameKey(key, TOGGLE_KEY));
+        const kept = keys.filter(key => !sameKey(key, WINDOW_MENU_KEY));
         if (kept.length === keys.length)
             return;
         // The marker goes first: if anything after it fails, the key still comes back.
         GLib.mkdir_with_parents(this._stateDir, 0o700);
-        GLib.file_set_contents(this._marker, `${TOGGLE_KEY}\n`);
+        GLib.file_set_contents(this._marker, `${WINDOW_MENU_KEY}\n`);
         this._wm.set_strv(WINDOW_MENU, kept);
         Gio.Settings.sync();
     }
@@ -239,8 +343,8 @@ class Keys {
         if (!GLib.file_test(this._marker, GLib.FileTest.EXISTS))
             return;
         const keys = this._wm.get_strv(WINDOW_MENU);
-        if (!keys.some(key => sameKey(key, TOGGLE_KEY))) {
-            this._wm.set_strv(WINDOW_MENU, [...keys, TOGGLE_KEY]);
+        if (!keys.some(key => sameKey(key, WINDOW_MENU_KEY))) {
+            this._wm.set_strv(WINDOW_MENU, [...keys, WINDOW_MENU_KEY]);
             Gio.Settings.sync();
         }
         try {
@@ -259,7 +363,7 @@ class Keys {
  * clipboard, Ctrl + V (Ctrl + Shift + V in a terminal) is pressed, and the
  * clipboard gets its old text back.
  *
- * Only /usr/bin/soz may call it, only while Turkish dictation is on, and
+ * Only /usr/bin/soz may call it, only while dictation is on, and
  * never while the screen is locked.
  */
 class Inserter {
@@ -284,7 +388,7 @@ class Inserter {
         if (Main.sessionMode.isLocked)
             throw failure('Denied', 'The screen is locked.');
         if (!this._isOn())
-            throw failure('Denied', 'Turkish dictation is off.');
+            throw failure('Denied', 'Dictation is off.');
         if (!await this._callerIsSoz(sender))
             throw failure('Denied', `Only ${SOZ} may type through the soz extension.`);
         if (!text)
@@ -362,20 +466,25 @@ class Inserter {
     }
 }
 
-/** "TR" in the top bar: dimmed while off, lit while on, red while recording. */
+/**
+ * "EN·TR" in the top bar: dimmed while off, lit while on. While a dictation
+ * records (red) or transcribes, only its language: "EN" or "TR".
+ */
+const IDLE_LABEL = Object.keys(LANGUAGES).map(code => code.toUpperCase()).join('·');
+
 const Indicator = GObject.registerClass(
 class SozIndicator extends PanelMenu.Button {
     _init(onSwitch) {
-        super._init(0.5, 'Turkish dictation');
+        super._init(0.5, 'Dictation');
         this._onSwitch = onSwitch;
 
-        this._label = new St.Label({text: 'TR', style_class: 'soz-label', y_align: Clutter.ActorAlign.CENTER});
+        this._label = new St.Label({text: IDLE_LABEL, style_class: 'soz-label', y_align: Clutter.ActorAlign.CENTER});
         this.add_child(this._label);
         this.label_actor = this._label;
 
         this._status = new PopupMenu.PopupMenuItem('', {reactive: false});
         this.menu.addMenuItem(this._status);
-        this._toggle = new PopupMenu.PopupSwitchMenuItem('Turkish dictation', false);
+        this._toggle = new PopupMenu.PopupSwitchMenuItem('Dictation', false);
         // GNOME 50 also emits `toggled` when update() sets the state; only a
         // user's toggle switches.
         this._updating = false;
@@ -405,9 +514,11 @@ class SozIndicator extends PanelMenu.Button {
         });
     }
 
-    update(on, phase, problem) {
+    update(on, phase, problem, language) {
         const recording = on && phase === 'recording';
         const error = on && (phase === 'error' || !!problem);
+        const busy = on && !error && (phase === 'recording' || phase === 'transcribing') && isLanguage(language);
+        this._label.text = busy ? language.toUpperCase() : IDLE_LABEL;
         this._label.opacity = on ? 255 : 110;
         this._label.remove_style_class_name('soz-recording');
         this._label.remove_style_class_name('soz-error');
@@ -418,11 +529,11 @@ class SozIndicator extends PanelMenu.Button {
 
         let status;
         if (!on)
-            status = 'Turkish dictation is off';
+            status = 'Dictation is off';
         else if (problem)
             status = problem;
         else if (phase === 'recording')
-            status = 'Recording…';
+            status = isLanguage(language) ? `Recording ${LANGUAGES[language]}…` : 'Recording…';
         else if (phase === 'transcribing')
             status = 'Transcribing…';
         else if (phase === 'loading')
@@ -430,7 +541,7 @@ class SozIndicator extends PanelMenu.Button {
         else if (phase === 'error')
             status = 'Something went wrong: run soz status';
         else
-            status = 'On: Alt + Space, or hold Right Alt';
+            status = 'On: hold or tap Right Alt for English, Alt + Space for Turkish';
         this._status.label.text = status;
         this._updating = true;
         try {
@@ -448,6 +559,7 @@ export default class SozExtension extends Extension {
 
         this._enabled = false;
         this._phase = '';
+        this._language = '';
         this._pending = null;
         this._pendingTimer = 0;
         this._syncId = 0;
@@ -459,7 +571,7 @@ export default class SozExtension extends Extension {
         this._indicator = new Indicator(() => this._switch());
         Main.panel.addToStatusArea(this.uuid, this._indicator, 0, 'right');
 
-        // soz replaces both files by renaming a new one over them.
+        // soz replaces its files by renaming a new one over them.
         this._monitor = Gio.File.new_for_path(this._runtimeDir)
             .monitor_directory(Gio.FileMonitorFlags.WATCH_MOVES, null);
         this._monitor.connect('changed', () => this._queueSync());
@@ -496,7 +608,9 @@ export default class SozExtension extends Extension {
     _sync() {
         const enabled = readSmallFile(GLib.build_filenamev([this._runtimeDir, 'enabled'])) === '1';
         const phase = readSmallFile(GLib.build_filenamev([this._runtimeDir, 'phase']));
+        const language = readSmallFile(GLib.build_filenamev([this._runtimeDir, 'language']));
         this._phase = PHASES.includes(phase) ? phase : '';
+        this._language = isLanguage(language) ? language : '';
         if (enabled !== this._enabled)
             this._clearPending();
         this._enabled = enabled;
@@ -504,12 +618,13 @@ export default class SozExtension extends Extension {
             this._keys.take();
         else
             this._keys.release();
+        this._keys.setPhase(enabled ? this._phase : '');
         this._show();
     }
 
     _show() {
         const on = this._pending ?? this._enabled;
-        this._indicator.update(on, on ? this._phase : '', this._enabled ? this._keys.problem : '');
+        this._indicator.update(on, on ? this._phase : '', this._enabled ? this._keys.problem : '', this._language);
     }
 
     // The label answers the click at once; the files catch up when the
