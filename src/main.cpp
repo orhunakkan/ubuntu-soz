@@ -197,7 +197,7 @@ int main(int argc, char *argv[]) {
         command == "status") {
         std::string line;
         if (!requestLine(argc, argv, &line))
-            return 2;
+            return 1;
         if (command == "start" || command == "toggle")
             return Client::send(line, true);
         if (command == "stop" || command == "cancel")
