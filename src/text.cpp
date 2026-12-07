@@ -19,8 +19,8 @@ QString key(const QString &text) {
     return out;
 }
 
-bool isHallucination(const QString &text) {
-    static const QStringList known = {
+bool isHallucination(const QString &text, const QString &language) {
+    static const QStringList turkish = {
         QStringLiteral("altyazımk"),
         QStringLiteral("altyazı"),
         QStringLiteral("izlediğiniziçinteşekkürler"),
@@ -28,17 +28,31 @@ bool isHallucination(const QString &text) {
         QStringLiteral("aboneolmayıunutmayın"),
         QStringLiteral("altyazımkizlediğiniziçinteşekkürler"),
     };
+    // Conservative on purpose: "Thank you." and "You" are things people say,
+    // so they stay even though Whisper also invents them over noise.
+    static const QStringList english = {
+        QStringLiteral("thanksforwatching"),
+        QStringLiteral("thankyouforwatching"),
+        QStringLiteral("pleasesubscribe"),
+        QStringLiteral("subtitlesbytheamaraorgcommunity"),
+    };
     const QString k = key(text);
-    return k.isEmpty() || known.contains(k);
+    if (k.isEmpty())
+        return true;
+    if (language == QLatin1String("tr"))
+        return turkish.contains(k);
+    if (language == QLatin1String("en"))
+        return english.contains(k);
+    return false;
 }
 
 }
 
-QString clean(const QString &raw) {
+QString clean(const QString &raw, const QString &language) {
     QString text = raw;
     text.replace(QRegularExpression(QStringLiteral("\\s+")), QStringLiteral(" "));
     text = text.trimmed();
-    if (isHallucination(text))
+    if (isHallucination(text, language))
         return QString();
     return text;
 }

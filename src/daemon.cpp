@@ -3,11 +3,15 @@
 #include "cues.h"
 #include "engine.h"
 #include "inserter.h"
+#include "language.h"
 #include "paths.h"
+#include "protocol.h"
+#include "wav.h"
 
 #include <QDateTime>
 #include <QDir>
 #include <QFileInfo>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLocalServer>
@@ -81,23 +85,28 @@ bool Daemon::listen(QString *error) {
     return true;
 }
 
-QByteArray Daemon::handle(const QByteArray &command) {
-    if (command == "start")
-        return start();
-    if (command == "stop")
+QByteArray Daemon::handle(const QByteArray &line) {
+    const Protocol::Request request = Protocol::parse(line);
+    if (!request.error.isEmpty())
+        return reply(false, request.error);
+    const QString &command = request.command;
+    if (command == QLatin1String("start"))
+        return start(request.language);
+    if (command == QLatin1String("stop"))
         return stop();
-    if (command == "toggle")
-        return m_recorder.recording() ? stop() : start();
-    if (command == "cancel")
+    // While recording, any dictation key stops: the recording keeps the
+    // language it started in, whichever key ends it.
+    if (command == QLatin1String("toggle"))
+        return m_recorder.recording() ? stop() : start(request.language);
+    if (command == QLatin1String("cancel"))
         return cancel();
-    if (command == "status")
-        return status();
-    return reply(false, QStringLiteral("Unknown command: %1").arg(QString::fromUtf8(command)));
+    return status();
 }
 
-QByteArray Daemon::start() {
+QByteArray Daemon::start(const QString &language) {
+    // Never switches the language of a recording in progress.
     if (m_recorder.recording())
-        return reply(true, QStringLiteral("Already recording."));
+        return reply(true, QStringLiteral("Already recording."), {{QStringLiteral("language"), m_language}});
     if (!m_loadError.isEmpty()) {
         Cues::error();
         return reply(false, m_loadError);
@@ -109,9 +118,14 @@ QByteArray Daemon::start() {
         return reply(false, error);
     }
     Cues::start();
+    // Before the phase, so the extension's label shows the right language
+    // the moment it turns red.
+    m_language = language;
+    Paths::writeAtomically(Paths::languageFile(), language.toLatin1());
     setPhase(QStringLiteral("recording"));
     return reply(true, QString(), {{QStringLiteral("device"), m_recorder.deviceName()},
-                                   {QStringLiteral("open_ms"), m_recorder.openMs()}});
+                                   {QStringLiteral("open_ms"), m_recorder.openMs()},
+                                   {QStringLiteral("language"), language}});
 }
 
 QByteArray Daemon::stop() {
@@ -128,11 +142,25 @@ QByteArray Daemon::stop() {
     m_releasedAt.insert(session, released);
     ++m_pending;
     setPhase(currentPhase());
+    keepAudio(audio, m_language);
     // Queued to the engine's thread; if the model is still loading, it runs
     // as soon as loading finishes, in order.
-    emit transcribeRequested(session, audio);
+    emit transcribeRequested(session, audio, m_language);
     return reply(true, QString(), {{QStringLiteral("session"), session},
-                                   {QStringLiteral("audio_seconds"), audio.size() / 16000.0}});
+                                   {QStringLiteral("audio_seconds"), audio.size() / 16000.0},
+                                   {QStringLiteral("language"), m_language}});
+}
+
+// SOZ_KEEP_AUDIO=DIR saves each dictation as it was recorded, for building a
+// benchmark corpus. Never set by the package.
+void Daemon::keepAudio(const QVector<float> &audio, const QString &language) const {
+    static const QString dir = qEnvironmentVariable("SOZ_KEEP_AUDIO");
+    if (dir.isEmpty())
+        return;
+    const QString path =
+        QStringLiteral("%1/%2-%3.wav").arg(dir).arg(QDateTime::currentMSecsSinceEpoch()).arg(language);
+    if (!Paths::writeAtomically(path, Wav::encode(audio, 16000)))
+        fprintf(stderr, "soz: could not keep the audio in %s\n", qPrintable(path));
 }
 
 QByteArray Daemon::cancel() {
@@ -149,7 +177,11 @@ QByteArray Daemon::status() const {
         {QStringLiteral("model"), Paths::modelFile()},
         {QStringLiteral("load_ms"), m_loadMs},
         {QStringLiteral("pending"), m_pending},
+        {QStringLiteral("languages"), QJsonArray::fromStringList(QStringList(std::begin(Language::kCodes),
+                                                                            std::end(Language::kCodes)))},
     };
+    if (!m_language.isEmpty())
+        object.insert(QStringLiteral("language"), m_language);
     if (!m_loadError.isEmpty())
         object.insert(QStringLiteral("error"), m_loadError);
     return reply(true, QString(), object);
@@ -168,7 +200,8 @@ void Daemon::onLoaded(bool ok, const QString &error, double ms) {
     setPhase(currentPhase());
 }
 
-void Daemon::onTranscribed(int session, const QString &text, double ms, double audioSeconds) {
+void Daemon::onTranscribed(int session, const QString &text, double ms, double audioSeconds,
+                           const QString &language) {
     const qint64 released = m_releasedAt.take(session);
     const double releaseToText = (m_clock.nsecsElapsed() - released) / 1e6;
 
@@ -183,6 +216,7 @@ void Daemon::onTranscribed(int session, const QString &text, double ms, double a
         const QJsonObject last{
             {QStringLiteral("session"), session},
             {QStringLiteral("text"), text},
+            {QStringLiteral("language"), language},
             {QStringLiteral("audio_seconds"), audioSeconds},
             {QStringLiteral("asr_ms"), ms},
             {QStringLiteral("release_to_text_ms"), releaseToText},
@@ -192,8 +226,9 @@ void Daemon::onTranscribed(int session, const QString &text, double ms, double a
             {QStringLiteral("created"), QDateTime::currentSecsSinceEpoch()},
         };
         Paths::writeAtomically(Paths::lastFile(), QJsonDocument(last).toJson(QJsonDocument::Compact));
-        fprintf(stderr, "soz: %.1fs of audio -> text in %.0f ms (model %.0f ms), %s in %.0f ms\n", audioSeconds,
-                releaseToText, ms, method.isEmpty() ? "not typed" : qPrintable(method), releaseToDelivery);
+        fprintf(stderr, "soz: %s, %.1fs of audio -> text in %.0f ms (model %.0f ms), %s in %.0f ms\n",
+                qPrintable(language), audioSeconds, releaseToText, ms,
+                method.isEmpty() ? "not typed" : qPrintable(method), releaseToDelivery);
         setPhase(currentPhase());
     };
 

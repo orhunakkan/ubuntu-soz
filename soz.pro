@@ -32,10 +32,13 @@ HEADERS += \
     src/daemon.h \
     src/engine.h \
     src/inserter.h \
+    src/language.h \
     src/paths.h \
+    src/protocol.h \
     src/recorder.h \
     src/switcher.h \
-    src/text.h
+    src/text.h \
+    src/wav.h
 
 SOURCES += \
     src/main.cpp \
@@ -45,6 +48,8 @@ SOURCES += \
     src/engine.cpp \
     src/inserter.cpp \
     src/paths.cpp \
+    src/protocol.cpp \
     src/recorder.cpp \
     src/switcher.cpp \
-    src/text.cpp
+    src/text.cpp \
+    src/wav.cpp

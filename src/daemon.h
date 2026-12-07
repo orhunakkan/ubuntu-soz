@@ -15,7 +15,8 @@ class QLocalSocket;
 
 // The long-running service behind the shortcuts: keeps the model loaded,
 // records on start, transcribes on stop and types the result. Commands arrive
-// as one line on a local socket from `soz start|stop|toggle|cancel|status`.
+// as one line on a local socket from `soz start|stop|toggle|cancel|status`
+// (see protocol.h). Each recording keeps the language it was started in.
 class Daemon : public QObject {
     Q_OBJECT
 
@@ -26,17 +27,18 @@ public:
     bool listen(QString *error);
 
 signals:
-    void transcribeRequested(int session, const QVector<float> &audio);
+    void transcribeRequested(int session, const QVector<float> &audio, const QString &language);
 
 private:
     QByteArray handle(const QByteArray &command);
-    QByteArray start();
+    QByteArray start(const QString &language);
     QByteArray stop();
     QByteArray cancel();
     QByteArray status() const;
 
     void onLoaded(bool ok, const QString &error, double ms);
-    void onTranscribed(int session, const QString &text, double ms, double audioSeconds);
+    void onTranscribed(int session, const QString &text, double ms, double audioSeconds, const QString &language);
+    void keepAudio(const QVector<float> &audio, const QString &language) const;
     void setPhase(const QString &phase);
     QString currentPhase() const;
 
@@ -51,6 +53,7 @@ private:
     int m_session = 0;
     int m_pending = 0;            // transcriptions on their way
     QString m_phase;
+    QString m_language;           // the current or last recording's language
     QElapsedTimer m_clock;
     QHash<int, qint64> m_releasedAt;   // session -> when its stop arrived (ns on m_clock)
 };

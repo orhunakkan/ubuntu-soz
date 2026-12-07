@@ -1,4 +1,4 @@
-// soz — offline Turkish dictation for Ubuntu, Whisper on the GPU.
+// soz — offline English and Turkish dictation for Ubuntu, Whisper on the GPU.
 
 #include <cstdio>
 #include <cstring>
@@ -18,6 +18,7 @@
 #include "client.h"
 #include "daemon.h"
 #include "engine.h"
+#include "language.h"
 #include "paths.h"
 #include "switcher.h"
 
@@ -26,19 +27,53 @@ namespace {
 constexpr const char *kVersion = SOZ_VERSION;
 
 const char *kUsage =
-    "soz — offline Turkish dictation\n"
+    "soz — offline English and Turkish dictation\n"
     "\n"
     "Usage:\n"
-    "  soz on                 Turn Turkish dictation on: Alt + Space and Right Alt\n"
-    "  soz off                Turn it off and give the keys back\n"
-    "  soz switch             Turn Turkish dictation on or off (what clicking TR runs)\n"
-    "  soz state              Print on|off and what the daemon is doing\n"
-    "  soz start|stop|toggle  Record (what the dictation keys run)\n"
-    "  soz cancel             Drop the recording in progress\n"
-    "  soz status             The daemon's status as JSON\n"
-    "  soz transcribe FILE    Transcribe an audio file and print timings\n"
-    "  soz download           Download the speech model (about 875 MB)\n"
-    "  soz daemon             Run the service (started by systemd)\n";
+    "  soz on                   Turn dictation on: Right Alt for English, Alt + Space for Turkish\n"
+    "  soz off                  Turn it off and give the keys back\n"
+    "  soz switch               Turn dictation on or off (what clicking EN·TR runs)\n"
+    "  soz login                Turn it on if the model is there (run at every login)\n"
+    "  soz state                Print on|off and what the daemon is doing\n"
+    "  soz start [--lang en|tr] Start recording, in English unless told otherwise\n"
+    "  soz toggle [--lang en|tr]\n"
+    "                           Start recording, or stop the one in progress\n"
+    "  soz stop                 Stop recording and type the text\n"
+    "  soz cancel               Drop the recording in progress\n"
+    "  soz status               The daemon's status as JSON\n"
+    "  soz transcribe FILE [--lang en|tr] [--repeat N]\n"
+    "                           Transcribe an audio file and print timings\n"
+    "  soz download             Download the speech model (about 875 MB)\n"
+    "  soz daemon               Run the service (started by systemd)\n";
+
+// `start --lang tr` becomes the socket line `start tr`, with plain argv
+// handling: the dictation keys run this, and it must stay free of Qt.
+// Returns false, having said why, on anything it doesn't understand.
+bool requestLine(int argc, char *argv[], std::string *line) {
+    *line = argv[1];
+    const bool takesLanguage = *line == "start" || *line == "toggle";
+    for (int i = 2; i < argc; ++i) {
+        const char *language = nullptr;
+        if (takesLanguage && std::strcmp(argv[i], "--lang") == 0 && i + 1 < argc)
+            language = argv[++i];
+        else if (takesLanguage && std::strncmp(argv[i], "--lang=", 7) == 0)
+            language = argv[i] + 7;
+        if (!language) {
+            fprintf(stderr, "Unexpected argument for soz %s: %s\n", argv[1], argv[i]);
+            return false;
+        }
+        if (!Language::isSupported(language)) {
+            fprintf(stderr, "Unknown language: %s (use en or tr)\n", language);
+            return false;
+        }
+        if (line->find(' ') != std::string::npos) {
+            fprintf(stderr, "--lang given twice\n");
+            return false;
+        }
+        *line += std::string(" ") + language;
+    }
+    return true;
+}
 
 int sigtermFd[2];
 
@@ -77,8 +112,19 @@ int transcribeFile(int argc, char *argv[]) {
         repeat = qMax(1, args.at(at + 1).toInt());
         args.remove(at, 2);
     }
+    // The flag wins over SOZ_LANGUAGE, which wins over the default.
+    QString language = qEnvironmentVariable("SOZ_LANGUAGE", Language::defaultLanguage());
+    const int lang = args.indexOf(QStringLiteral("--lang"));
+    if (lang >= 0 && lang + 1 < args.size()) {
+        language = args.at(lang + 1);
+        args.remove(lang, 2);
+    }
     if (args.size() != 1) {
-        fprintf(stderr, "Usage: soz transcribe FILE [--repeat N]\n");
+        fprintf(stderr, "Usage: soz transcribe FILE [--lang en|tr] [--repeat N]\n");
+        return 1;
+    }
+    if (!Language::isSupported(language)) {
+        fprintf(stderr, "Unknown language: %s (use en or tr)\n", qPrintable(language));
         return 1;
     }
 
@@ -99,8 +145,6 @@ int transcribeFile(int argc, char *argv[]) {
     options.threads = qBound(1, QThread::idealThreadCount() / 2, 8);
     if (qEnvironmentVariableIsSet("SOZ_CPU"))
         options.gpu = false;
-    if (qEnvironmentVariableIsSet("SOZ_LANGUAGE"))
-        options.language = qEnvironmentVariable("SOZ_LANGUAGE");
     Engine engine(options);
     QString error;
     double loadMs = 0;
@@ -108,10 +152,11 @@ int transcribeFile(int argc, char *argv[]) {
         fprintf(stderr, "%s\n", qPrintable(error));
         return 1;
     }
-    printf("model loaded and warmed in %.0f ms\n", loadMs);
+    printf("model loaded and warmed in %.0f ms, transcribing %s\n", loadMs,
+           qPrintable(Language::displayName(language)));
     for (int i = 0; i < repeat; ++i) {
         double ms = 0;
-        const QString text = engine.transcribeNow(audio, &ms);
+        const QString text = engine.transcribeNow(audio, &ms, language);
         printf("%.1f s of audio -> %.0f ms: %s\n", audio.size() / 16000.0, ms, qPrintable(text));
     }
     return 0;
@@ -148,12 +193,17 @@ int main(int argc, char *argv[]) {
     const std::string command = argc > 1 ? argv[1] : "help";
 
     // The dictation keys come through here; keep them free of Qt start-up.
-    if (command == "start" || command == "toggle")
-        return Client::send(command, true);
-    if (command == "stop" || command == "cancel")
-        return Client::reachable() ? Client::send(command, false) : 0;
-    if (command == "status")
-        return Client::send(command, false);
+    if (command == "start" || command == "toggle" || command == "stop" || command == "cancel" ||
+        command == "status") {
+        std::string line;
+        if (!requestLine(argc, argv, &line))
+            return 2;
+        if (command == "start" || command == "toggle")
+            return Client::send(line, true);
+        if (command == "stop" || command == "cancel")
+            return Client::reachable() ? Client::send(line, false) : 0;
+        return Client::send(line, false);
+    }
 
     if (command == "daemon")
         return runDaemon(argc, argv);
@@ -167,6 +217,8 @@ int main(int argc, char *argv[]) {
         return Switcher::off(argc > 2 && std::strcmp(argv[2], "--quiet") == 0);
     if (command == "switch")
         return Switcher::toggle();
+    if (command == "login")
+        return Switcher::login();
     if (command == "state")
         return Switcher::printState();
     if (command == "download")

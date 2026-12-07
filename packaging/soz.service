@@ -1,5 +1,5 @@
 [Unit]
-Description=soz Turkish dictation
+Description=soz dictation (English and Turkish)
 After=graphical-session.target pipewire.service
 PartOf=graphical-session.target
 

@@ -58,6 +58,21 @@ int off(bool quiet) {
 
 int toggle() { return enabled() ? off(false) : on(); }
 
+int login() {
+    if (!QFileInfo::exists(Paths::modelFile())) {
+        Paths::writeAtomically(Paths::enabledFile(), "0");
+        fprintf(stderr, "soz stays off: the speech model is missing (%s). Run `soz download`.\n",
+                qPrintable(Paths::modelFile()));
+        return 0;
+    }
+    // As on(), but quiet: the shell may still be starting, so the
+    // extension's absence means nothing yet. It picks up `enabled` when it
+    // starts, or through its file monitor if it is already running.
+    systemctl("start");
+    Paths::writeAtomically(Paths::enabledFile(), "1");
+    return 0;
+}
+
 int printState() {
     const QString phase = readFile(Paths::phaseFile());
     printf("%s %s\n", enabled() ? "on" : "off", qPrintable(phase.isEmpty() ? QStringLiteral("stopped") : phase));

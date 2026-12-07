@@ -1,11 +1,12 @@
-# Turkish dictation starts every session off, with Alt + Space back on the
-# window menu, even if it was left on at shutdown. The package links it into
+# Dictation is ready from login: soz turns on and loads the model if it is
+# downloaded, and otherwise stays off and says why in the journal. A click on
+# EN·TR in the top bar still turns it off. The package links it into
 # graphical-session.target.wants for every user.
 [Unit]
-Description=Start each session with soz off
+Description=Turn soz dictation on at login
 After=graphical-session.target
 PartOf=graphical-session.target
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/soz off --quiet
+ExecStart=/usr/bin/soz login

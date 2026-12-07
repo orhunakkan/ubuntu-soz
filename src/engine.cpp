@@ -1,5 +1,6 @@
 #include "engine.h"
 
+#include "language.h"
 #include "text.h"
 
 #include <QElapsedTimer>
@@ -58,34 +59,35 @@ bool Engine::loadNow(QString *error, double *ms) {
     // The first inference builds the GPU pipelines, which takes far longer
     // than any later one. Pay for it now rather than on the first dictation.
     // Low noise rather than silence, which would be trimmed away unread.
+    // The pipelines don't depend on the language, so one pass covers both.
     QVector<float> noise(16000);
     for (qsizetype i = 0; i < noise.size(); ++i)
         noise[i] = 0.01f * float((i * 7919) % 200 - 100) / 100.0f;
-    decode(noise);
+    decode(noise, Language::defaultLanguage());
 
     *ms = timer.nsecsElapsed() / 1e6;
     return true;
 }
 
-QString Engine::transcribeNow(const QVector<float> &audio, double *ms) {
+QString Engine::transcribeNow(const QVector<float> &audio, double *ms, const QString &language) {
     QElapsedTimer timer;
     timer.start();
     // Silence before and after the speech costs decoding time and is where
     // Whisper invents text; a recording with no speech at all is dropped.
     const QVector<float> speech = Text::trimSilence(audio);
-    const QString text = decode(speech);
+    const QString text = decode(speech, language);
     *ms = timer.nsecsElapsed() / 1e6;
     return text;
 }
 
-QString Engine::decode(const QVector<float> &audio) {
+QString Engine::decode(const QVector<float> &audio, const QString &language) {
     if (!m_ctx || audio.isEmpty())
         return QString();
 
-    const QByteArray language = m_options.language.toLatin1();
+    const QByteArray code = language.toLatin1();
 
     whisper_full_params p = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
-    p.language = language.constData();
+    p.language = code.constData();
     p.translate = false;
     p.detect_language = false;
     p.n_threads = m_options.threads;
@@ -113,7 +115,7 @@ QString Engine::decode(const QVector<float> &audio) {
     }
     if (verbose)
         whisper_print_timings(m_ctx);
-    return Text::clean(text);
+    return Text::clean(text, language);
 }
 
 void Engine::load() {
@@ -123,8 +125,8 @@ void Engine::load() {
     emit loaded(ok, error, ms);
 }
 
-void Engine::transcribe(int session, const QVector<float> &audio) {
+void Engine::transcribe(int session, const QVector<float> &audio, const QString &language) {
     double ms = 0;
-    const QString text = transcribeNow(audio, &ms);
-    emit transcribed(session, text, ms, audio.size() / 16000.0);
+    const QString text = transcribeNow(audio, &ms, language);
+    emit transcribed(session, text, ms, audio.size() / 16000.0, language);
 }

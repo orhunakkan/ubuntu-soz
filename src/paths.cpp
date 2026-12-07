@@ -27,6 +27,7 @@ QString runtimeDir() {
 QString socket() { return runtimeDir() + "/soz.sock"; }
 QString enabledFile() { return runtimeDir() + "/enabled"; }
 QString phaseFile() { return runtimeDir() + "/phase"; }
+QString languageFile() { return runtimeDir() + "/language"; }
 QString lastFile() { return runtimeDir() + "/last.json"; }
 
 QString modelDir() {

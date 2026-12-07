@@ -1,31 +1,132 @@
 #include <QTemporaryDir>
 #include <QtTest>
 
+#include "language.h"
 #include "paths.h"
+#include "protocol.h"
 #include "text.h"
+#include "wav.h"
 
 class SozTests : public QObject {
     Q_OBJECT
 
 private slots:
     void cleanTrimsAndCollapses() {
-        QCOMPARE(Text::clean(QStringLiteral("  Merhaba,   nasılsın?\n")), QStringLiteral("Merhaba, nasılsın?"));
+        QCOMPARE(Text::clean(QStringLiteral("  Merhaba,   nasılsın?\n"), QStringLiteral("tr")),
+                 QStringLiteral("Merhaba, nasılsın?"));
     }
 
     void cleanKeepsTurkishLetters() {
         const QString text = QStringLiteral("Çağrı ılık şöyle güzel İstanbul");
-        QCOMPARE(Text::clean(text), text);
+        QCOMPARE(Text::clean(text, QStringLiteral("tr")), text);
     }
 
     void cleanDropsSilenceCaptions() {
-        QCOMPARE(Text::clean(QStringLiteral(" Altyazı M.K.")), QString());
-        QCOMPARE(Text::clean(QStringLiteral("İzlediğiniz için teşekkürler.")), QString());
-        QCOMPARE(Text::clean(QStringLiteral(" ... ")), QString());
+        QCOMPARE(Text::clean(QStringLiteral(" Altyazı M.K."), QStringLiteral("tr")), QString());
+        QCOMPARE(Text::clean(QStringLiteral("İzlediğiniz için teşekkürler."), QStringLiteral("tr")), QString());
+        QCOMPARE(Text::clean(QStringLiteral(" ... "), QStringLiteral("tr")), QString());
     }
 
     void cleanKeepsRealSentencesMentioningCaptions() {
         const QString text = QStringLiteral("Altyazı dosyasını yarın göndereceğim.");
-        QCOMPARE(Text::clean(text), text);
+        QCOMPARE(Text::clean(text, QStringLiteral("tr")), text);
+    }
+
+    void cleanDropsEnglishSilenceCaptions() {
+        const QString en = QStringLiteral("en");
+        QCOMPARE(Text::clean(QStringLiteral(" Thanks for watching!"), en), QString());
+        QCOMPARE(Text::clean(QStringLiteral("Thank you for watching."), en), QString());
+        QCOMPARE(Text::clean(QStringLiteral(" Please subscribe."), en), QString());
+        QCOMPARE(Text::clean(QStringLiteral("Subtitles by the Amara.org community"), en), QString());
+        QCOMPARE(Text::clean(QStringLiteral(" ... "), en), QString());
+    }
+
+    void cleanKeepsRealEnglish() {
+        const QString en = QStringLiteral("en");
+        QCOMPARE(Text::clean(QStringLiteral(" Ask not what your   country can do for you."), en),
+                 QStringLiteral("Ask not what your country can do for you."));
+        // Short replies people really dictate, though Whisper also invents them.
+        QCOMPARE(Text::clean(QStringLiteral(" Thank you."), en), QStringLiteral("Thank you."));
+        QCOMPARE(Text::clean(QStringLiteral(" you"), en), QStringLiteral("you"));
+        QCOMPARE(Text::clean(QStringLiteral("Thanks for watching the kids tonight."), en),
+                 QStringLiteral("Thanks for watching the kids tonight."));
+    }
+
+    void cleanListsBelongToTheirLanguage() {
+        // A caption is dropped only in the language it is a caption of.
+        QCOMPARE(Text::clean(QStringLiteral("Altyazı M.K."), QStringLiteral("en")), QStringLiteral("Altyazı M.K."));
+        QCOMPARE(Text::clean(QStringLiteral("Thanks for watching!"), QStringLiteral("tr")),
+                 QStringLiteral("Thanks for watching!"));
+    }
+
+    void languagesAreEnglishAndTurkish() {
+        QVERIFY(Language::isSupported(QStringLiteral("en")));
+        QVERIFY(Language::isSupported("tr"));
+        QVERIFY(!Language::isSupported(QStringLiteral("de")));
+        QVERIFY(!Language::isSupported(QStringLiteral("EN")));
+        QVERIFY(!Language::isSupported(QString()));
+        QCOMPARE(Language::defaultLanguage(), QStringLiteral("en"));
+        QCOMPARE(Language::displayName(QStringLiteral("tr")), QStringLiteral("Turkish"));
+    }
+
+    void protocolStartDefaultsToEnglish() {
+        const Protocol::Request r = Protocol::parse("start");
+        QCOMPARE(r.error, QString());
+        QCOMPARE(r.command, QStringLiteral("start"));
+        QCOMPARE(r.language, QStringLiteral("en"));
+    }
+
+    void protocolTakesALanguage() {
+        Protocol::Request r = Protocol::parse("start en");
+        QCOMPARE(r.command, QStringLiteral("start"));
+        QCOMPARE(r.language, QStringLiteral("en"));
+        r = Protocol::parse("toggle tr");
+        QCOMPARE(r.error, QString());
+        QCOMPARE(r.command, QStringLiteral("toggle"));
+        QCOMPARE(r.language, QStringLiteral("tr"));
+        r = Protocol::parse("toggle");
+        QCOMPARE(r.language, QStringLiteral("en"));
+    }
+
+    void protocolRejectsUnknownLanguages() {
+        const Protocol::Request r = Protocol::parse("start xx");
+        QCOMPARE(r.command, QString());
+        QCOMPARE(r.error, QStringLiteral("Unknown language: xx"));
+    }
+
+    void protocolPlainCommands() {
+        for (const char *command : {"stop", "cancel", "status"}) {
+            const Protocol::Request r = Protocol::parse(command);
+            QCOMPARE(r.error, QString());
+            QCOMPARE(r.command, QString::fromLatin1(command));
+            QCOMPARE(r.language, QString());
+        }
+    }
+
+    void protocolRejectsExtraTokens() {
+        // Documented in protocol.h: an argument a command doesn't take is an
+        // error, not ignored.
+        QVERIFY(!Protocol::parse("stop extra").error.isEmpty());
+        QVERIFY(Protocol::parse("stop extra").command.isEmpty());
+        QVERIFY(!Protocol::parse("start en tr").error.isEmpty());
+    }
+
+    void protocolRejectsEmptyAndUnknown() {
+        QCOMPARE(Protocol::parse("").error, QStringLiteral("Empty command."));
+        QCOMPARE(Protocol::parse("   ").error, QStringLiteral("Empty command."));
+        QCOMPARE(Protocol::parse("dance").error, QStringLiteral("Unknown command: dance"));
+    }
+
+    void wavHeaderAndSamples() {
+        const QByteArray wav = Wav::encode({0.0f, 1.0f, -2.0f}, 16000);
+        QCOMPARE(wav.size(), 44 + 6);
+        QVERIFY(wav.startsWith("RIFF"));
+        QCOMPARE(wav.mid(8, 8), QByteArray("WAVEfmt "));
+        QCOMPARE(qFromLittleEndian<quint32>(wav.constData() + 24), quint32(16000));
+        QCOMPARE(qFromLittleEndian<qint16>(wav.constData() + 44), qint16(0));
+        QCOMPARE(qFromLittleEndian<qint16>(wav.constData() + 46), qint16(32767));
+        // Clipped, not wrapped.
+        QCOMPARE(qFromLittleEndian<qint16>(wav.constData() + 48), qint16(-32767));
     }
 
     void resamplePassesMono16k() {
@@ -87,6 +188,7 @@ private slots:
         QCOMPARE(Paths::socket(), dir.path() + "/soz/soz.sock");
         QCOMPARE(Paths::enabledFile(), dir.path() + "/soz/enabled");
         QCOMPARE(Paths::phaseFile(), dir.path() + "/soz/phase");
+        QCOMPARE(Paths::languageFile(), dir.path() + "/soz/language");
         QCOMPARE(Paths::modelFile(), dir.path() + "/data/soz/models/ggml-large-v3-turbo-q8_0.bin");
     }
 
