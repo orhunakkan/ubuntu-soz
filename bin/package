@@ -18,7 +18,7 @@ for file in metadata.json extension.js stylesheet.css; do
 done
 install -Dm644 "$ROOT/packaging/soz.service" "$STAGE/usr/lib/systemd/user/soz.service"
 install -Dm644 "$ROOT/packaging/soz-login.service" "$STAGE/usr/lib/systemd/user/soz-login.service"
-# Enabled for every user: each session starts with soz off.
+# Enabled for every user: each session starts with soz on (`soz login`).
 install -dm755 "$STAGE/usr/lib/systemd/user/graphical-session.target.wants"
 ln -s ../soz-login.service "$STAGE/usr/lib/systemd/user/graphical-session.target.wants/soz-login.service"
 install -Dm644 "$ROOT/packaging/soz.desktop" "$STAGE/usr/share/applications/soz.desktop"
@@ -45,12 +45,14 @@ Priority: optional
 Homepage: https://github.com/orhunakkan/ubuntu-soz
 Depends: $SHLIBS,
  $RUNTIME
-Description: Offline Turkish dictation for Ubuntu, Whisper on the GPU
- soz types what you say in Turkish into the focused window. A TR switch in
- the top bar turns it on; then Alt + Space (press to start and stop) or
- Right Alt (hold to talk) dictate. Speech is recognized on your own GPU by
- Whisper large-v3-turbo through whisper.cpp and Vulkan, so nothing you say
- leaves the machine.
+Description: Offline dictation for Ubuntu in English and Turkish, Whisper on the GPU
+ soz types what you say into the focused window, in English or Turkish:
+ the key decides the language. Hold Right Alt to talk in English, or tap it
+ to dictate hands-free until the next press; press Alt + Space to start and
+ stop Turkish. Escape cancels a recording. Dictation is on from login, and
+ the EN·TR label in the top bar turns it off and on. Speech is recognized
+ on your own GPU by Whisper large-v3-turbo through whisper.cpp and Vulkan,
+ so nothing you say leaves the machine.
 CONTROL
 
 dpkg-deb --root-owner-group --build "$STAGE" "$DEB" >&2

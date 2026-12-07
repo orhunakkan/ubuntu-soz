@@ -39,9 +39,11 @@ systemctl --user try-restart soz.service
 
 echo
 if [ "$first_time" = yes ]; then
-    echo "Installed. Log out and back in once to load the TR switch in the top bar."
+    echo "Installed. Log out and back in once to load the EN·TR switch in the top bar;"
+    echo "dictation is then on from login: Right Alt for English, Alt + Space for Turkish."
 else
     echo "Updated. Log out and back in to load a changed extension; the service already runs the new binary."
+    echo "From the next login, dictation is on without a click: Right Alt for English, Alt + Space for Turkish."
 fi
 if [ ! -f "${XDG_DATA_HOME:-$HOME/.local/share}/soz/models/ggml-large-v3-turbo-q8_0.bin" ]; then
     echo "Then run \`soz download\` for the speech model (875 MB)."

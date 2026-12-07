@@ -1,7 +1,7 @@
 {
   "uuid": "soz@orhunakkan.github.io",
   "name": "Soz",
-  "description": "The TR switch for soz, offline Turkish dictation: a click in the top bar turns it on, and Alt + Space or Right Alt then type what you say into the focused window. Needs the soz package.",
+  "description": "The EN·TR switch for soz, offline English and Turkish dictation: it is on from login, and a click in the top bar turns it off or on. Hold or tap Right Alt to dictate English and press Alt + Space for Turkish; soz types what you say into the focused window. Escape cancels a recording. Needs the soz package.",
   "shell-version": [
     "47",
     "48",
@@ -9,5 +9,5 @@
     "50"
   ],
   "url": "https://github.com/orhunakkan/ubuntu-soz",
-  "version-name": "0.2.0"
+  "version-name": "0.3.0"
 }

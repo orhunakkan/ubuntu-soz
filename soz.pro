@@ -5,7 +5,7 @@ CONFIG += c++17 release console
 CONFIG -= app_bundle
 TARGET = soz
 TEMPLATE = app
-VERSION = 0.2.0
+VERSION = 0.3.0
 DEFINES += SOZ_VERSION=\\\"$$VERSION\\\"
 
 # whisper.cpp is built by bin/build as static libraries with
