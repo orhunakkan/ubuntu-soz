@@ -19,7 +19,3 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
-whisper.cpp and ggml (MIT, The ggml authors) are built into the binary.
-The Whisper large-v3-turbo model (MIT, OpenAI) and the Silero VAD model
-(MIT, Silero Team) are downloaded separately.
